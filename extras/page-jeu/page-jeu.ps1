@@ -31,8 +31,8 @@ body{background:#0b0d10;color:#fff;font-family:"sans-serif-condensed","Roboto Co
 #none{position:absolute;left:0;right:0;top:36vh;text-align:center;font-size:7vh;font-weight:700}
 #pick{position:absolute;left:4vw;top:15vh;display:flex;align-items:center;gap:3vw}
 #plogo{width:15vw;max-height:32vh;object-fit:contain;filter:drop-shadow(0 0 1vh #000)}
-#pname{font-size:11vh;font-weight:800;line-height:1;max-width:56vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 0 1.5vh #000}
-#psub{font-size:5vh;opacity:.88;margin:1.6vh 0 2.6vh;text-shadow:0 0 1vh #000}
+#pname{font-size:11vh;font-weight:800;line-height:1.2;max-width:56vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 0 1.5vh #000}
+#psub{font-size:5vh;opacity:.88;margin:.4vh 0 2.6vh;text-shadow:0 0 1vh #000}
 button{font:inherit;color:inherit;border:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
 #go{background:#f5dc1e;color:#111;font-size:7.4vh;font-weight:700;border-radius:2.4vh;padding:2.2vh 3vw;box-shadow:0 0 2.6vh rgba(245,220,30,.75);display:flex;align-items:center;gap:1.4vw}
 #go:before{content:'';border-left:3.6vh solid #111;border-top:2.4vh solid transparent;border-bottom:2.4vh solid transparent}
@@ -73,32 +73,38 @@ function chain(el,list,ok,no){var i=0;el.onload=ok;el.onerror=function(){if(i<li
 function pic(u){return typeof u==='string'&&(/^data:image\//.test(u)||/^https:\/\/[\w.-]+\.(steamstatic\.com|s-microsoft\.com|epicgames\.com|unrealengine\.com)\//.test(u))}
 var J=__JEUX__;
 var CDN='https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/',OLD='https://cdn.cloudflare.steamstatic.com/steam/apps/';
-function find(g){var nm=clean(g.n).toLowerCase(),id=String(g.appid||'');return J.filter(function(x){return id&&x.a===id})[0]||J.filter(function(x){return x.n.toLowerCase()===nm})[0]||null}
+function find(g){var z=same(g);if(z)return z;var nm=clean(g.n).toLowerCase(),id=String(g.appid||'');return J.filter(function(x){return id&&x.a===id})[0]||J.filter(function(x){return x.n.toLowerCase()===nm})[0]||null}
 function urls(a,x,k,f){var l=[];if(a){if(x&&x[k])l.push(CDN+a+'/'+x[k]);l.push(CDN+a+'/'+f,OLD+a+'/'+f)}return l}
-function riot(nm){return /league of legends/i.test(nm)?['https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Yasuo_0.jpg']:[]}
+var DD='https://ddragon.leagueoflegends.com/cdn/img/champion/splash/',mode='';
+var LOL=/^league of legends/i,TFT=/^(teamfight tactics|tft$)/i;
+function riot(nm,x){var l=x&&x.p?[].concat(x.p):[];if(TFT.test(nm))l.push(DD+'Ahri_0.jpg');else if(LOL.test(nm))l.unshift(DD+'Yasuo_0.jpg');return l}
+function word(a,b,c){return 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 170"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#fff3c4"/><stop offset="1" stop-color="'+c+'"/></linearGradient></defs><g fill="url(#g)" font-family="serif" font-weight="bold" text-anchor="middle"><text x="150" y="82" font-size="72" textLength="290" lengthAdjust="spacingAndGlyphs">'+a+'</text><text x="150" y="150" font-size="54" textLength="270" lengthAdjust="spacingAndGlyphs">'+b+'</text></g></svg>')}
+function mark(nm){return TFT.test(nm)?[word('TEAMFIGHT','TACTICS','#e08a2e')]:LOL.test(nm)?[word('LEAGUE','OF LEGENDS','#c8973a')]:[]}
+function same(g){return LOL.test(clean(g.n))&&mode==='tft'&&J.filter(function(x){return TFT.test(x.n)})[0]||null}
 function paint(a,x,nm,img,logo,name){
-var h=urls(a,x,'h','library_hero.jpg').concat(riot(nm),pic(img)?[img]:[],urls(a,x,'c','header.jpg')),l=urls(a,x,'l','logo.png');
+var h=urls(a,x,'h','library_hero.jpg').concat(riot(nm,x),pic(img)?[img]:[],urls(a,x,'c','header.jpg')),l=urls(a,x,'l','logo.png').concat(mark(nm));
 $('bg').className='';logo.hidden=true;if(name)name.hidden=false;
 chain($('bg'),h,function(){$('bg').className='ok'},function(){$('bg').removeAttribute('src')});
 chain(logo,l,function(){logo.hidden=false;if(name)name.hidden=true},function(){logo.removeAttribute('src')})}
-function setArt(g){var id=/^\d+$/.test(String(g.appid||''))?String(g.appid):null,nm=clean(g.n),key='p'+nm+id+g.img;if(key===art)return;art=key;$('name').textContent=nm;paint(id,find(g),nm,g.img,$('logo'),$('name'))}
+function setArt(g){var id=/^\d+$/.test(String(g.appid||''))?String(g.appid):null,x=find(g),nm=same(g)?x.n:clean(g.n),key='p'+nm+id+g.img;if(key===art)return;art=key;$('name').textContent=nm;paint(id,x,nm,g.img,$('logo'),$('name'))}
 var sel=null,picked=false,wait=0,lastKey='';
 function when(t){if(!t)return 'Jamais lanc\u00e9';var d=new Date(t*1000),a=new Date(),k=Math.round((new Date(a.getFullYear(),a.getMonth(),a.getDate())-new Date(d.getFullYear(),d.getMonth(),d.getDate()))/864e5);
 return 'Derni\u00e8re partie '+(k<=0?"aujourd'hui":k===1?'hier':k<7?'il y a '+k+' jours':'le '+p(d.getDate())+'/'+p(d.getMonth()+1)+'/'+d.getFullYear())}
 function order(){var L=G&&G.last,m=L&&find(L);if(m){var t=((n(L.end)||(n(L.start)||0)+(n(L.sec)||0)*1000)/1000);if(t>(m.t||0))m.t=t}
+var T=S&&S.total&&S.total.games;if(T)J.forEach(function(x){if(!x.a)T.forEach(function(y){if(y&&clean(y.n).toLowerCase()===x.n.toLowerCase()){if(n(y.sec))x.m=y.sec/60;if(n(y.last)&&y.last/1000>(x.t||0))x.t=y.last/1000}})});
 J.sort(function(a,b){return(b.t||0)-(a.t||0)||a.n.localeCompare(b.n)})}
 function card(x){var b=document.createElement('button'),i=document.createElement('img'),s=document.createElement('span');b.className='c'+(x===sel?' on':'');s.textContent=x.n;i.alt='';i.loading='lazy';b.appendChild(i);b.appendChild(s);
-chain(i,urls(x.a,x,'c','header.jpg').concat(riot(x.n)),function(){},function(){i.remove()});b.onclick=function(){sel=x;picked=true;wait=0;$('all').hidden=true;menu(true)};return b}
+chain(i,urls(x.a,x,'c','header.jpg').concat(riot(x.n,x)),function(){},function(){i.remove()});b.onclick=function(){sel=x;picked=true;wait=0;$('all').hidden=true;menu(true)};return b}
 function menu(force){order();if(!picked&&performance.now()>=wait)sel=J[0]||null;var key=J.map(function(x){return x.i}).join()+(sel&&sel.i);
 $('none').hidden=!!sel;$('pick').hidden=!sel;$('row').hidden=!sel;if(!sel)return;
 var ok=performance.now()>=wait;$('go').className=ok?'':'w';$('go').textContent=ok?'Jouer':'Lancement...';
-$('psub').textContent=when(sel.t)+(sel.m?' \u00b7 '+dur(sel.m*60)+' au total':'');$('pname').textContent=sel.n;
+$('psub').textContent=(sel.t||sel.a?when(sel.t):'Pas encore de partie enregistr\u00e9e')+(sel.m?' \u00b7 '+dur(sel.m*60)+' au total':'');$('pname').textContent=sel.n;
 if('m'+sel.i!==art){art='m'+sel.i;paint(sel.a,sel,sel.n,null,$('plogo'),null)}
 if(key===lastKey&&!force)return;lastKey=key;
 var r=$('row');r.textContent='';var top=J.slice(0,6);if(top.indexOf(sel)<0)top[top.length>5?5:top.length]=sel;top.forEach(function(x){r.appendChild(card(x))});
 var m=document.createElement('button');m.id='more';m.className='c';m.innerHTML='<b>\u229e</b><span>Tous mes jeux</span>';m.onclick=function(){var g=$('grid');g.textContent='';J.forEach(function(x){g.appendChild(card(x))});$('all').scrollTop=0;$('all').hidden=false};r.appendChild(m)}
 $('x').onclick=function(){$('all').hidden=true};
-$('go').onclick=function(){if(!sel||performance.now()<wait)return;wait=performance.now()+12000;phonebox.run(sel.i);menu()};
+$('go').onclick=function(){if(!sel||performance.now()<wait)return;wait=performance.now()+12000;if(LOL.test(sel.n))mode='lol';if(TFT.test(sel.n))mode='tft';phonebox.run(sel.i);menu()};
 function week(nm){var w=S&&S.week&&S.week.games,r=null;if(w){r=0;w.forEach(function(x){if(x&&x.n===nm)r+=n(x.sec)||0});if(S.cur&&S.cur.n===nm)r+=n(S.cur.sec)||0}
 else if(G&&G.week){r=0;G.week.forEach(function(x){if(x&&x.n===nm)r+=n(x.sec)||0})}return r}
 function draw(){var d=new Date();$('clock').textContent=p(d.getHours())+':'+p(d.getMinutes());
@@ -121,7 +127,7 @@ setInterval(draw,1000);draw();
   function Ajoute($id, $nom, $cmd, $param, $appid, $joue, $minutes, $images) {
     if (-not $nom -or -not $cmd) { return }
     if ($jeux | Where-Object { $_.n -eq $nom }) { return }
-    [void]$jeux.Add([pscustomobject]@{ i = "jeu-$id"; n = "$nom".Trim(); a = $appid; t = [long]$joue; m = [int]$minutes; h = $images.h; c = $images.c; l = $images.l; cmd = $cmd; param = $param })
+    [void]$jeux.Add([pscustomobject]@{ i = "jeu-$id"; n = "$nom".Trim(); a = $appid; t = [long]$joue; m = [int]$minutes; h = $images.h; c = $images.c; l = $images.l; p = $images.p; cmd = $cmd; param = $param })
   }
   function Cles($chemin) { Get-ChildItem -Path $chemin -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ id = $_.PSChildName; v = Get-ItemProperty -LiteralPath $_.PSPath } } }
   function Essaie($nom, $bloc) { try { & $bloc } catch { Write-Host "$nom : lecture impossible ($($_.Exception.Message))" -ForegroundColor Yellow } }
@@ -161,6 +167,17 @@ setInterval(draw,1000);draw();
       }
     }
   }
+  # l'illustration officielle d'un site de Riot : gardee seulement si c'est bien une image
+  function Illustration($page) {
+    try {
+      [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+      $t = (Invoke-WebRequest -Uri $page -UseBasicParsing -TimeoutSec 10).Content
+      $m = [regex]::Match($t, '<meta[^>]+og:image"[^>]+content="(https://[^"]+)"')
+      if (-not $m.Success) { return }
+      $adresse = $m.Groups[1].Value.Replace('&amp;', '&')
+      if ("$((Invoke-WebRequest -Uri $adresse -UseBasicParsing -TimeoutSec 10).Headers['Content-Type'])" -like 'image/*') { $adresse }
+    } catch { }
+  }
   $data = if ($env:PB_TEST_DATA) { $env:PB_TEST_DATA } else { $env:ProgramData }
   # --- Epic Games
   Essaie 'Epic' {
@@ -176,7 +193,11 @@ setInterval(draw,1000);draw();
     if (-not (Test-Path -LiteralPath $riot)) { return }
     $client = ([IO.File]::ReadAllText($riot) | ConvertFrom-Json).rc_default
     foreach ($r in @(@('league_of_legends', 'League of Legends'), @('valorant', 'VALORANT'), @('bacon', 'Legends of Runeterra'), @('lion', '2XKO'))) {
-      if (Test-Path -LiteralPath (Join-Path $data "Riot Games/Metadata/$($r[0]).live")) { Ajoute "riot-$($r[0] -replace '_', '-')" $r[1] $client "--launch-product=$($r[0]) --launch-patchline=live" $null 0 0 @{} }
+      if (Test-Path -LiteralPath (Join-Path $data "Riot Games/Metadata/$($r[0]).live")) {
+        Ajoute "riot-$($r[0] -replace '_', '-')" $r[1] $client "--launch-product=$($r[0]) --launch-patchline=live" $null 0 0 @{ p = $(if ($r[0] -eq 'league_of_legends') { @(Illustration 'https://www.leagueoflegends.com/fr-fr/') }) }
+        # sur PC, TFT se joue dans le client de League of Legends
+        if ($r[0] -eq 'league_of_legends') { Ajoute 'riot-tft' 'Teamfight Tactics' $client "--launch-product=$($r[0]) --launch-patchline=live" $null 0 0 @{ p = @(Illustration 'https://teamfighttactics.leagueoflegends.com/fr-fr/') } }
+      }
     }
   }
   # --- GOG et Ubisoft (registre)
@@ -210,7 +231,7 @@ setInterval(draw,1000);draw();
     $s = [pscustomobject]@{ id = $_.i; label = $_.n; icon = [string][char]0x25B6; color = '#f5dc1e'; cmd = $_.cmd }
     if ($_.param) { $s | Add-Member -NotePropertyName args -NotePropertyValue $_.param }
     $s })
-  $liste = ConvertTo-Json -Compress -InputObject @($jeux | Select-Object i, n, a, t, m, h, c, l)
+  $liste = ConvertTo-Json -Compress -InputObject @($jeux | Select-Object i, n, a, t, m, h, c, l, p)
   $page = $html.Replace('__JEUX__', $liste.Replace('<', '\u003c'))
   $carte = [pscustomobject]@{ id = 'jeu-ecran'; type = 'html'; x = 0; y = 0; w = 12; h = 6
     options = [pscustomobject]@{ html = $page; transparent = $true; swipe = $true }
