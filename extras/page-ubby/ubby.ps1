@@ -1,8 +1,8 @@
-# Page Ubby pour PhoneBox (Windows) : agenda, ClickUp, Intercom, Gmail et LinkedIn quand l'espace Ubby de Zen est ouvert.
+# Page Ubby pour PhoneBox (Windows) : agenda, ClickUp, Gmail et LinkedIn quand l'espace Ubby de Zen est ouvert.
 #   irm <adresse de ce fichier> | iex
 # Installe la page et la regle dans PhoneBox, et un petit programme de surveillance qui demarre avec la session
-# (tache planifiee "PhoneBox Ubby"). Les cles sont chiffrees par Windows pour ce compte et ne quittent ce PC que vers
-# ClickUp et Intercom. Relancez-le pour changer une cle ; Entree garde celle qui est deja la.
+# (tache planifiee "PhoneBox Ubby"). La cle ClickUp est chiffree par Windows pour ce compte et ne quitte ce PC que vers
+# ClickUp. Relancez-le pour la changer ; Entree garde celle qui est deja la.
 # Desinstaller : Unregister-ScheduledTask 'PhoneBox Ubby', puis supprimer %LOCALAPPDATA%\PhoneBoxUbby.
 & {
   $ErrorActionPreference = 'Stop'
@@ -12,7 +12,6 @@ $ErrorActionPreference = 'Stop'
 $ici = Split-Path -Parent $MyInvocation.MyCommand.Path
 $phonebox = if ($env:PB_TEST_PHONEBOX) { $env:PB_TEST_PHONEBOX } else { 'http://127.0.0.1:8765' }
 $clickup = if ($env:PB_TEST_CLICKUP) { $env:PB_TEST_CLICKUP } else { 'https://api.clickup.com' }
-$intercoms = if ($env:PB_TEST_INTERCOM) { @($env:PB_TEST_INTERCOM) } else { @('https://api.intercom.io', 'https://api.eu.intercom.io', 'https://api.au.intercom.io') }
 $racine = if ($env:PB_TEST_ZEN) { $env:PB_TEST_ZEN } else { Join-Path $env:APPDATA 'zen\Profiles' }
 $voulu = 'Ubby'
 $repos = 300   # secondes sans Zen au premier plan avant de rendre l'ecran
@@ -94,20 +93,18 @@ function ZenDevant {
   try { return (Get-Process -Id ([PbUbby]::Front()) -ErrorAction Stop).ProcessName -eq 'zen' } catch { return $false }
 }
 
-# --- ClickUp et Intercom
+# --- ClickUp
 function Cle($nom) {
   $f = Join-Path $ici "$nom.cle"
   if (-not (Test-Path -LiteralPath $f)) { return $null }
   $s = ConvertTo-SecureString (Get-Content -LiteralPath $f -Raw).Trim()
   return (New-Object Management.Automation.PSCredential 'x', $s).GetNetworkCredential().Password
 }
-function Demande($url, $entetes, $corps) {
+function Demande($url, $entetes) {
   $w = New-Object Net.WebClient
   $w.Encoding = [Text.Encoding]::UTF8
   foreach ($k in $entetes.Keys) { $w.Headers[$k] = $entetes[$k] }
-  if ($corps) { $w.Headers['Content-Type'] = 'application/json'; $t = [Text.Encoding]::UTF8.GetString($w.UploadData($url, 'POST', [Text.Encoding]::UTF8.GetBytes($corps))) }
-  else { $t = $w.DownloadString($url) }
-  return $t | ConvertFrom-Json
+  return $w.DownloadString($url) | ConvertFrom-Json
 }
 function Raison($e) {
   $x = $e.Exception; while ($x -and $x -isnot [Net.WebException]) { $x = $x.InnerException }
@@ -151,27 +148,6 @@ function LireClickUp {
   } catch { $r.etatMessages = Raison $_; Note "ClickUp, conversations : $($_.Exception.Message)" }
   return $r
 }
-$serveur = $null
-function LireIntercom {
-  $r = @{ tickets = @(); total = 0; etat = 'ok' }
-  $cle = Cle 'intercom'
-  if (-not $cle) { $r.etat = 'cle'; return $r }
-  $h = @{ Authorization = "Bearer $cle"; Accept = 'application/json'; 'Intercom-Version' = '2.11' }
-  $q = '{"query":{"field":"open","operator":"=","value":true},"sort":{"field":"updated_at","order":"descending"},"pagination":{"per_page":10}}'
-  foreach ($s in $(if ($serveur) { @($serveur) } else { $intercoms })) {
-    try {
-      $x = Demande "$s/conversations/search" $h $q
-      $script:serveur = $s
-      $r.etat = 'ok'; $r.total = [int]$x.total_count
-      $r.tickets = @(@($x.conversations) | Where-Object { $_ } | Select-Object -First 5 | ForEach-Object {
-        $sujet = Court $_.title; if (-not $sujet) { $sujet = Court $_.source.subject }; if (-not $sujet) { $sujet = Court $_.source.body }
-        @{ q = Court $_.source.author.name; t = $sujet; d = [long]$_.updated_at * 1000; a = $(if ($_.waiting_since) { [long]$_.waiting_since * 1000 } else { $null }) } })
-      return $r
-    } catch { $r.etat = Raison $_; $erreur = $_.Exception.Message }
-  }
-  Note "Intercom : $erreur"
-  return $r
-}
 function Pousse($cle, $valeur, $duree) {
   $w = New-Object Net.WebClient
   $w.Headers['Content-Type'] = 'application/json; charset=utf-8'
@@ -190,9 +166,9 @@ while ($fin -ne 0) {
     if (ZenDevant) { $devant = $maintenant }
     $on = (SurUbby) -and ($maintenant - $devant).TotalSeconds -lt $repos
     if ($on -ne $etat -or ($maintenant - $dit).TotalSeconds -ge 60) { Pousse 'ubby-actif' $on 180; if ($on -ne $etat) { Note "ecran : $on" }; $etat = $on; $dit = $maintenant }
-    # les services ne sont lus que pendant que l'ecran sert, une fois par minute
+    # ClickUp n'est lu que pendant que l'ecran sert, une fois par minute
     $b = "$($badges['linkedin'])/$($badges['whatsapp'])"
-    if ($on -and ($maintenant - $lu).TotalSeconds -ge 60) { $donnees = @{ clickup = LireClickUp; intercom = LireIntercom }; $lu = $maintenant; $vuBadges = $null }
+    if ($on -and ($maintenant - $lu).TotalSeconds -ge 60) { $donnees = @{ clickup = LireClickUp }; $lu = $maintenant; $vuBadges = $null }
     if ($on -and $donnees -and $b -ne $vuBadges) { $donnees.linkedin = $badges['linkedin']; $donnees.whatsapp = $badges['whatsapp']; Pousse 'ubby' $donnees 86400; $vuBadges = $b }
   } catch { if ("$($_.Exception.Message)" -ne $derniere) { $derniere = "$($_.Exception.Message)"; Note "erreur : $derniere" } }
   if ($fin -gt 0) { $fin-- }
@@ -214,8 +190,8 @@ h2 b{color:#fff}
 .late small{color:#ff9385}
 .d{width:9px;height:9px;border-radius:3px;flex:none;background:#3aa9a1}
 .n{color:#a3b0b8;padding:6px 0}
-#pills{display:flex;gap:6px;flex:none}
-#pills div{flex:1;background:rgba(8,10,12,.6);border:1px solid rgba(255,255,255,.07);border-radius:6px;padding:7px 10px;display:flex;justify-content:space-between;font-size:13px}
+#pills{display:flex;gap:6px;flex:1}
+#pills div{flex:1;background:rgba(8,10,12,.6);border:1px solid rgba(255,255,255,.07);border-radius:6px;padding:4px 10px;display:flex;justify-content:space-between;align-items:center;font-size:14px}
 #pills b{border-radius:6px;padding:0 7px}
 #pills .o b{background:#a23055}
 </style>
@@ -231,12 +207,11 @@ var m={cle:'Cl\u00e9 \u00e0 ajouter sur le PC',refuse:'Cl\u00e9 refus\u00e9e',pa
 if(m||!rows.length)k.appendChild(e('div','n',m||none));else rows.forEach(function(r){k.appendChild(r)});return k}
 function row(b,t,s,late,dot){var r=e('div','r'+(late?' late':'')),p=e('p');if(dot){var d=e('span','d');if(/^#[0-9a-f]{3,6}$/i.test(dot))d.style.background=dot;r.appendChild(d)}
 if(b)p.appendChild(e('b','',b+' '));p.appendChild(document.createTextNode(t||''));r.appendChild(p);r.appendChild(e('small','',s));return r}
-function draw(){R.querySelectorAll('.k,#pills').forEach(function(n){n.remove()});if(!X){R.appendChild(card('Ubby','','ok',[],'En attente des donn\u00e9es','ubby-clickup'));return}
+function draw(){R.querySelectorAll('.k,#pills').forEach(function(n){n.remove()});if(!X){if(VUE==='travail')R.appendChild(card('Ubby','','ok',[],'En attente des donn\u00e9es','ubby-clickup'));return}
 if(VUE==='travail'){var c=X.clickup||{};
 R.appendChild(card('Mes t\u00e2ches ClickUp',c.total,c.etat,(c.taches||[]).map(function(t){var d=due(t.d);return row('',t.n,d[0],d[1],t.c||'#3aa9a1')}),'Aucune t\u00e2che ouverte','ubby-clickup','g'));
 R.appendChild(card('Conversations ClickUp','',c.etatMessages,(c.messages||[]).map(function(m){return row((m.q||'')+(m.s?' #'+m.s:''),m.t,ago(m.d))}),'Aucun message','ubby-clickup'))}
-else{var i=X.intercom||{},P=e('div');P.id='pills';[['LinkedIn',X.linkedin,'ubby-linkedin'],['WhatsApp',X.whatsapp,'ubby-whatsapp']].forEach(function(z){if(z[1]==null)return;var d=e('div',z[1]>0?'o':'');d.appendChild(e('span','',z[0]));d.appendChild(e('b','',z[1]));d.onclick=function(){phonebox.run(z[2])};P.appendChild(d)});if(P.firstChild)R.appendChild(P);
-R.appendChild(card('Tickets Intercom',i.total?i.total+' ouverts':'',i.etat,(i.tickets||[]).map(function(t){var w=t.a&&Date.now()-t.a>36e5;return row(t.q,t.t,w?'attend '+ago(t.a):ago(t.d),w)}),'Aucun ticket ouvert','ubby-intercom'))}}
+else{var P=e('div');P.id='pills';[['LinkedIn',X.linkedin,'ubby-linkedin'],['WhatsApp',X.whatsapp,'ubby-whatsapp']].forEach(function(z){var d=e('div',z[1]>0?'o':'');d.appendChild(e('span','',z[0]));d.appendChild(e('b','',z[1]==null?'\u2014':z[1]));d.onclick=function(){phonebox.run(z[2])};P.appendChild(d)});R.appendChild(P)}}
 phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterval(draw,30000);draw();
 </script>
 '@
@@ -246,10 +221,10 @@ phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterv
   $fichier = Join-Path $dossier 'surveillance.ps1'
   if (Get-Command Stop-ScheduledTask -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName 'PhoneBox Ubby' -ErrorAction SilentlyContinue }
   [IO.File]::WriteAllText($fichier, $surveillance)
-  foreach ($k in @(@('clickup', 'ClickUp'), @('intercom', 'Intercom'))) {
-    if ($env:PB_TEST_DOSSIER) { continue }
-    $f = Join-Path $dossier "$($k[0]).cle"
-    $s = Read-Host -AsSecureString "Cle $($k[1]) (elle ne s'affiche pas ; Entree pour $(if (Test-Path -LiteralPath $f) { 'garder l''ancienne' } else { 'passer' }))"
+  Remove-Item -LiteralPath (Join-Path $dossier 'intercom.cle') -ErrorAction SilentlyContinue
+  if (-not $env:PB_TEST_DOSSIER) {
+    $f = Join-Path $dossier 'clickup.cle'
+    $s = Read-Host -AsSecureString "Cle ClickUp (elle ne s'affiche pas ; Entree pour $(if (Test-Path -LiteralPath $f) { 'garder l''ancienne' } else { 'passer' }))"
     if ($s.Length) { [IO.File]::WriteAllText($f, (ConvertFrom-SecureString $s)) }
   }
   # --- la page, ses raccourcis et la regle
@@ -265,7 +240,7 @@ phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterv
     if (-not $g.options) { $g | Add-Member -NotePropertyName options -NotePropertyValue ([pscustomobject]@{}) -Force }
     if (-not @($g.options.ids | Where-Object { $_ }).Count) { $g.options | Add-Member -NotePropertyName ids -NotePropertyValue @($gardes | ForEach-Object { $_.id }) -Force }
   }
-  $sites = @(@('clickup', 'ClickUp', 'https://app.clickup.com'), @('intercom', 'Intercom', 'https://app.intercom.com'), @('linkedin', 'LinkedIn', 'https://www.linkedin.com/notifications/'), @('whatsapp', 'WhatsApp', 'https://web.whatsapp.com'))
+  $sites = @(@('clickup', 'ClickUp', 'https://app.clickup.com'), @('linkedin', 'LinkedIn', 'https://www.linkedin.com/notifications/'), @('whatsapp', 'WhatsApp', 'https://web.whatsapp.com'))
   $c.shortcuts = $gardes + @($sites | ForEach-Object { [pscustomobject]@{ id = "ubby-$($_[0])"; label = $_[1]; icon = [string][char]0x25B6; color = '#3aa9a1'; cmd = $_[2] } })
   function Bloc($id, $type, $x, $y, $l, $h, $o) { [pscustomobject]@{ id = $id; type = $type; x = $x; y = $y; w = $l; h = $h; options = [pscustomobject]$o } }
   function Vue($id, $x, $y, $l, $h, $vue) { $b = Bloc $id 'html' $x $y $l $h @{ html = $html.Replace('__VUE__', $vue); transparent = $true; swipe = $true }; $b | Add-Member -NotePropertyName appearance -NotePropertyValue ([pscustomobject]@{ padding = 0; border = $false }); $b }
@@ -275,8 +250,8 @@ phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterv
       (Bloc 'suivant' 'nextup' 0 0 4 2 @{ title = 'Prochain rendez-vous' }),
       (Bloc 'agenda' 'agenda' 0 2 4 4 @{ title = 'Agenda'; days = 3; location = $false }),
       (Vue 'travail' 4 0 4 6 'travail'),
-      (Vue 'support' 8 0 4 4 'support'),
-      (Bloc 'mails' 'mail' 8 4 4 2 @{ latest = $true; latestCount = 3; folders = $false })) }
+      (Vue 'compteurs' 8 0 4 1 'compteurs'),
+      (Bloc 'mails' 'mail' 8 1 4 5 @{ latest = $true; latestCount = 8; folders = $false })) }
   $autres = @($c.pages | Where-Object { $_.id -ne 'ubby' })
   $i = [Math]::Min(2, $autres.Count)
   $c.pages = @($autres | Select-Object -First $i) + $page + @($autres | Select-Object -Skip $i)
