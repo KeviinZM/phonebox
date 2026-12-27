@@ -8,6 +8,8 @@
   $ErrorActionPreference = 'Stop'
   $surveillance = @'
 # Surveillance de l'espace Ubby de Zen, installee par ubby.ps1. Journal : ubby.log, a cote de ce fichier.
+# Avec -Lecture : lit ClickUp et Gmail une fois, envoie le resultat a PhoneBox et s'arrete.
+param([switch]$Lecture)
 $ErrorActionPreference = 'Stop'
 $ici = Split-Path -Parent $MyInvocation.MyCommand.Path
 $phonebox = if ($env:PB_TEST_PHONEBOX) { $env:PB_TEST_PHONEBOX } else { 'http://127.0.0.1:8765' }
@@ -26,7 +28,52 @@ using System; using System.Collections.Generic; using System.IO; using System.Ne
 public static class PbUbby {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint p);
-  public static int Front() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return (int)p; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder t, int n);
+  // le programme et le titre de la fenetre au premier plan
+  public static object[] Front() { IntPtr w = GetForegroundWindow(); uint p; GetWindowThreadProcessId(w, out p); StringBuilder t = new StringBuilder(1024); GetWindowText(w, t, 1024); return new object[] { (int)p, t.ToString() }; }
+  // --- les onglets de la session de Zen : un petit lecteur JSON, rapide sur un gros fichier
+  static object Value(string s, ref int i) {
+    Skip(s, ref i); char c = s[i];
+    if (c == 123) {
+      Dictionary<string, object> d = new Dictionary<string, object>(); i++; Skip(s, ref i);
+      while (s[i] != 125) { string k = Text(s, ref i); Skip(s, ref i); i++; d[k] = Value(s, ref i); Skip(s, ref i); if (s[i] == 44) { i++; Skip(s, ref i); } }
+      i++; return d;
+    }
+    if (c == 91) { List<object> l = new List<object>(); i++; Skip(s, ref i); while (s[i] != 93) { l.Add(Value(s, ref i)); Skip(s, ref i); if (s[i] == 44) { i++; Skip(s, ref i); } } i++; return l; }
+    if (c == 34) return Text(s, ref i);
+    int a = i; while (i < s.Length && ",]} \r\n\t".IndexOf(s[i]) < 0) i++; return s.Substring(a, i - a) == "null" ? null : s.Substring(a, i - a);
+  }
+  static void Skip(string s, ref int i) { while (s[i] <= 32) i++; }
+  static string Text(string s, ref int i) {
+    int a = ++i; while (s[i] != 34 && s[i] != 92) i++;
+    if (s[i] == 34) return s.Substring(a, i++ - a);
+    StringBuilder b = new StringBuilder(); b.Append(s, a, i - a);
+    while (s[i] != 34) {
+      if (s[i] != 92) { b.Append(s[i++]); continue; }
+      char e = s[i + 1]; i += 2;
+      if (e == 117) { b.Append((char)Convert.ToInt32(s.Substring(i, 4), 16)); i += 4; } else b.Append(e == 110 || e == 114 || e == 116 || e == 98 || e == 102 ? (char)32 : e);
+    }
+    i++; return b.ToString();
+  }
+  static object Get(object o, string k) { Dictionary<string, object> d = o as Dictionary<string, object>; object v; return d != null && d.TryGetValue(k, out v) ? v : null; }
+  // un titre sans ses compteurs "(3)" ni le nom du navigateur
+  public static string Plain(string t) { t = Regex.Replace(t, "\\s[\\u2014\\u2013-]\\s(Zen( Browser)?|Navigation priv.*)$", ""); return Regex.Replace(Regex.Replace(t, "\\(\\d+\\+?\\)", ""), "\\s+", " ").Trim().ToLowerInvariant(); }
+  // titre d onglet -> son espace ; vide quand plusieurs espaces ont le meme titre
+  public static Dictionary<string, string> Tabs(string json) {
+    Dictionary<string, string> r = new Dictionary<string, string>(); int i = 0; object root = Value(json, ref i);
+    List<object> groups = new List<object>(); groups.Add(root); List<object> w = Get(root, "windows") as List<object>; if (w != null) groups.AddRange(w);
+    foreach (object g in groups) {
+      List<object> tabs = Get(g, "tabs") as List<object>; if (tabs == null) continue;
+      foreach (object t in tabs) {
+        List<object> e = Get(t, "entries") as List<object>; if (e == null || e.Count == 0) continue;
+        int at; if (!int.TryParse(Get(t, "index") as string, out at)) at = e.Count;
+        string title = Get(e[Math.Max(0, Math.Min(e.Count, at) - 1)], "title") as string; if (string.IsNullOrEmpty(title)) continue;
+        string space = Get(t, "zenEssential") as string == "true" ? "" : (Get(t, "zenWorkspace") as string ?? ""), k = Plain(title), old;
+        r[k] = r.TryGetValue(k, out old) && old != space ? "" : space;
+      }
+    }
+    return r;
+  }
   public static byte[] Decode(byte[] s) {
     int n = BitConverter.ToInt32(s, 8), i = 12, o = 0;
     if (n < 0 || n > 400000000) throw new Exception("taille inattendue");
@@ -116,7 +163,7 @@ function Octets($chemin) {
 function Session($chemin) { return [Text.Encoding]::UTF8.GetString([PbUbby]::Decode((Octets $chemin))) }
 
 # --- quel espace de Zen est ouvert : le fichier ecrit en dernier a raison
-$vus = @{}; $idUbby = $null; $actifs = @{}; $badges = @{}
+$vus = @{}; $idUbby = $null; $actifs = @{}; $badges = @{}; $onglets = @{}
 function LireZen {
   $profil = Get-ChildItem -LiteralPath $racine -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'prefs.js') } |
     Sort-Object { (Get-Item (Join-Path $_.FullName 'prefs.js')).LastWriteTime } -Descending | Select-Object -First 1
@@ -137,6 +184,7 @@ function LireZen {
         }
         # les compteurs que LinkedIn et WhatsApp mettent dans le titre de leur onglet : "(3) ..."
         if ($n -like '*recovery*') {
+          $script:onglets = [PbUbby]::Tabs($t)
           foreach ($s in @(@('linkedin', 'linkedin\.com'), @('whatsapp', 'web\.whatsapp\.com'))) {
             $b = $null
             foreach ($o in [regex]::Matches($t, '\{"url"\s*:\s*"https://(?:www\.)?' + $s[1] + '[^"]*"\s*,\s*"title"\s*:\s*"(?:\((\d+)\+?\))?')) { $b = [int]('0' + $o.Groups[1].Value) }
@@ -153,9 +201,21 @@ function SurUbby {
   $d = $actifs.Values | Sort-Object { $_[0] } -Descending | Select-Object -First 1
   return [bool]($idUbby -and $d -and $d[1] -eq $idUbby)
 }
+# Zen ecrit le changement d'espace avec retard : le titre de sa fenetre, lui, change aussitot. C'est celui de l'onglet
+# ouvert, et la session dit dans quel espace est chaque onglet.
+$pids = @{}
 function ZenDevant {
-  if ($env:PB_TEST_ZEN) { return $true }
-  try { return (Get-Process -Id ([PbUbby]::Front()) -ErrorAction Stop).ProcessName -eq 'zen' } catch { return $false }
+  if ($env:PB_TEST_TITRE) { $f = @(1, (Get-Content -LiteralPath $env:PB_TEST_TITRE -Raw).Trim()); $pids[1] = $f[1] -ne 'ailleurs' }
+  elseif ($env:PB_TEST_ZEN) { return $true }
+  else { $f = [PbUbby]::Front() }
+  if (-not $pids.ContainsKey($f[0])) { if ($pids.Count -gt 300) { $pids.Clear() }; $pids[$f[0]] = try { (Get-Process -Id $f[0] -ErrorAction Stop).ProcessName -eq 'zen' } catch { $false } }
+  if (-not $pids[$f[0]]) { return $false }
+  if ($f[1] -ne $titre) {
+    $script:titre = $f[1]
+    $e = $onglets[[PbUbby]::Plain($f[1])]
+    if ($e) { $actifs['titre'] = @([DateTime]::UtcNow, $e) }
+  }
+  return $true
 }
 
 # --- ClickUp
@@ -239,25 +299,36 @@ function Pousse($cle, $valeur, $duree) {
   [void]$w.UploadData("$phonebox/api/push/$($cle)?ttl=$duree", 'POST', [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $valeur -Depth 8 -Compress)))
 }
 
+if ($Lecture) {
+  try { Pousse 'ubby' @{ clickup = LireClickUp; mails = LireMails } 86400 } catch { Note "lecture : $($_.Exception.Message)" }
+  return
+}
 $seul = New-Object Threading.Mutex $false, 'PhoneBoxUbby'
 if (-not $seul.WaitOne(0)) { return }
 Note 'demarrage'
-$devant = [DateTime]::MinValue; $etat = $null; $dit = [DateTime]::MinValue; $lu = [DateTime]::MinValue; $fin = if ($env:PB_TEST_TOURS) { [int]$env:PB_TEST_TOURS } else { -1 }
-$donnees = $null; $vuBadges = ''
+$jamais = [DateTime]::MinValue
+$devant = $jamais; $etat = $null; $dit = $jamais; $lu = $jamais; $fichiers = $jamais; $vuBadges = ''; $titre = $null; $lecteur = $null
+$programme = if ($env:PB_TEST_PROGRAMME) { $env:PB_TEST_PROGRAMME } else { (Get-Process -Id $PID).Path }
+$fin = if ($env:PB_TEST_TOURS) { [int]$env:PB_TEST_TOURS } else { -1 }
 while ($fin -ne 0) {
   try {
-    LireZen
     $maintenant = Get-Date
+    if (($maintenant - $fichiers).TotalSeconds -ge 1) { $fichiers = $maintenant; LireZen }
     if (ZenDevant) { $devant = $maintenant }
     $on = (SurUbby) -and ($maintenant - $devant).TotalSeconds -lt $repos
     if ($on -ne $etat -or ($maintenant - $dit).TotalSeconds -ge 60) { Pousse 'ubby-actif' $on 180; if ($on -ne $etat) { Note "ecran : $on" }; $etat = $on; $dit = $maintenant }
-    # ClickUp et Gmail ne sont lus que pendant que l'ecran sert, une fois par minute
     $b = "$($badges['linkedin'])/$($badges['whatsapp'])"
-    if ($on -and ($maintenant - $lu).TotalSeconds -ge 60) { $donnees = @{ clickup = LireClickUp; mails = LireMails }; $lu = $maintenant; $vuBadges = $null }
-    if ($on -and $donnees -and $b -ne $vuBadges) { $donnees.linkedin = $badges['linkedin']; $donnees.whatsapp = $badges['whatsapp']; Pousse 'ubby' $donnees 86400; $vuBadges = $b }
+    if ($on -and $b -ne $vuBadges) { Pousse 'ubby-compteurs' @{ linkedin = $badges['linkedin']; whatsapp = $badges['whatsapp'] } 86400; $vuBadges = $b }
+    # ClickUp et Gmail ne sont lus que pendant que l'ecran sert, une fois par minute, a part pour ne rien retarder
+    if ($on -and ($maintenant - $lu).TotalSeconds -ge 60 -and (-not $lecteur -or $lecteur.HasExited)) {
+      $lu = $maintenant
+      $o = @{ FilePath = $programme; ArgumentList = "-NoProfile -ExecutionPolicy Bypass -File `"$($MyInvocation.MyCommand.Path)`" -Lecture"; PassThru = $true }
+      if (-not $env:PB_TEST_ZEN) { $o.WindowStyle = 'Hidden' }
+      $lecteur = Start-Process @o
+    }
   } catch { if ("$($_.Exception.Message)" -ne $derniere) { $derniere = "$($_.Exception.Message)"; Note "erreur : $derniere" } }
   if ($fin -gt 0) { $fin-- }
-  Start-Sleep -Seconds 2
+  Start-Sleep -Milliseconds 200
 }
 '@
   $html = @'
@@ -290,7 +361,7 @@ h2 b{color:#fff}
 </style>
 <div id="root"></div>
 <script>
-var VUE='__VUE__',X=null,R=document.body;document.getElementById('root').remove();
+var VUE='__VUE__',X=null,C={},R=document.body;document.getElementById('root').remove();
 function e(t,c,x){var n=document.createElement(t);if(c)n.className=c;if(x!=null)n.textContent=x;return n}
 function ago(t){if(!t)return '';var m=Math.max(0,Math.round((Date.now()-t)/6e4));return m<60?m+' min':m<1440?Math.floor(m/60)+' h':Math.floor(m/1440)+' j'}
 function due(t){if(!t)return ['',false];var d=new Date(t),a=new Date(),k=Math.round((new Date(d.getFullYear(),d.getMonth(),d.getDate())-new Date(a.getFullYear(),a.getMonth(),a.getDate()))/864e5);
@@ -309,14 +380,14 @@ G.forEach(function(g){if(left<2)return;var late=g.n==='En retard',max=late&&G.le
 if(!g.l.length){o.push(e('div','n','Rien de pr\u00e9vu'));left--}
 cut.forEach(function(z){var h=z[1]&&(z[1].getHours()!==4||z[1].getMinutes())?('0'+z[1].getHours()).slice(-2)+':'+('0'+z[1].getMinutes()).slice(-2):'';o.push(row('',z[0].n,late?due(z[0].d)[0]:z[2]>=7?z[1].getDate()+'/'+(z[1].getMonth()+1):h,late,z[0].c||'#3aa9a1'));left--})});return o}
 var at=0;
-function draw(){var keep=null,k0=R.querySelector('.k');if(k0)at=k0.scrollTop;R.querySelectorAll('.k,#pills').forEach(function(n){n.remove()});if(!X){if(VUE!=='compteurs')R.appendChild(card('Ubby','','ok',[],'En attente des donn\u00e9es','ubby-clickup'));return}
+function draw(){var keep=null,k0=R.querySelector('.k');if(k0)at=k0.scrollTop;R.querySelectorAll('.k,#pills').forEach(function(n){n.remove()});if(!X&&VUE!=='compteurs'){R.appendChild(card('Ubby','','ok',[],'Chargement...','ubby-clickup'));return}
 var c=X.clickup||{};if(VUE==='planning')R.appendChild(card('Planning ClickUp',c.total,c.etat,plan(c.taches||[],c.retard),'Aucune t\u00e2che ouverte','ubby-clickup'));
 else if(VUE==='messages')R.appendChild(card('Conversations ClickUp','',c.etatMessages,(c.messages||[]).map(function(m){var z=row((m.q||'')+(m.s?' #'+m.s:''),m.t,ago(m.d));z.className+=' m';return z}),'Aucun message','ubby-clickup'));
 else if(VUE==='mails'){var g=X.mails||{};
 var K=card('Gmail',g.nonlus?g.nonlus+' non lus':'',g.etat||'ok',(g.liste||[]).map(function(m){var a=new Date(m.d),z=row(m.q,m.t,a.toDateString()===new Date().toDateString()?('0'+a.getHours()).slice(-2)+':'+('0'+a.getMinutes()).slice(-2):a.getDate()+'/'+(a.getMonth()+1),false,m.v?null:'#3aa9a1');if(m.v)z.className+=' v';return z}),'Aucun mail','ubby-gmail','s');keep=K}
-else{var P=e('div');P.id='pills';[['LinkedIn',X.linkedin,'ubby-linkedin'],['WhatsApp',X.whatsapp,'ubby-whatsapp']].forEach(function(z){var d=e('div',z[1]>0?'o':'');d.appendChild(e('span','',z[0]));d.appendChild(e('b','',z[1]==null?'\u2014':z[1]));d.onclick=function(){phonebox.run(z[2])};P.appendChild(d)});R.appendChild(P)}
+else{var P=e('div');P.id='pills';[['LinkedIn',C.linkedin,'ubby-linkedin'],['WhatsApp',C.whatsapp,'ubby-whatsapp']].forEach(function(z){var d=e('div',z[1]>0?'o':'');d.appendChild(e('span','',z[0]));d.appendChild(e('b','',z[1]==null?'\u2014':z[1]));d.onclick=function(){phonebox.run(z[2])};P.appendChild(d)});R.appendChild(P)}
 if(keep){R.appendChild(keep);keep.scrollTop=at}}
-phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterval(draw,30000);draw();
+phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;C=m&&m['ubby-compteurs']&&m['ubby-compteurs'].data||{};draw()});setInterval(draw,30000);draw();
 </script>
 '@
   # --- le programme de surveillance et ses cles
@@ -358,7 +429,9 @@ phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterv
   $autres = @($c.pages | Where-Object { $_.id -ne 'ubby' })
   $i = [Math]::Min(2, $autres.Count)
   $c.pages = @($autres | Select-Object -First $i) + $page + @($autres | Select-Object -Skip $i)
-  $regle = [pscustomobject]@{ id = 'ubby-auto'; name = 'Page Ubby dans mon espace Zen'; enabled = $true; when = 'push'; match = 'ubby-actif'; then = 'goto'; page = 'ubby'; whileActive = $true; priority = 5; countdownSec = 2 }
+  # changer d'ecran tout de suite : sans delai entre deux changements ni compte a rebours, 2 s apres un toucher
+  foreach ($k in @(@('minDwellSec', 0), @('switchCountdownSec', 0), @('touchGraceSec', 2))) { $c.display | Add-Member -NotePropertyName $k[0] -NotePropertyValue $k[1] -Force }
+  $regle = [pscustomobject]@{ id = 'ubby-auto'; name = 'Page Ubby dans mon espace Zen'; enabled = $true; when = 'push'; match = 'ubby-actif'; then = 'goto'; page = 'ubby'; whileActive = $true; priority = 5; countdownSec = 0 }
   $c.rules = @($c.rules | Where-Object { $_ -and $_.id -ne 'ubby-auto' }) + $regle
   $w.Headers['Content-Type'] = 'application/json'
   [void]$w.UploadData("$u/api/settings", 'PUT', [Text.Encoding]::UTF8.GetBytes(($c | ConvertTo-Json -Depth 100 -Compress)))
