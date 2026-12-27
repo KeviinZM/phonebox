@@ -107,15 +107,21 @@ $('x').onclick=function(){$('all').hidden=true};
 $('go').onclick=function(){if(!sel||performance.now()<wait)return;wait=performance.now()+12000;if(LOL.test(sel.n))mode='lol';if(TFT.test(sel.n))mode='tft';phonebox.run(sel.i);menu()};
 function week(nm){var w=S&&S.week&&S.week.games,r=null;if(w){r=0;w.forEach(function(x){if(x&&x.n===nm)r+=n(x.sec)||0});if(S.cur&&S.cur.n===nm)r+=n(S.cur.sec)||0}
 else if(G&&G.week){r=0;G.week.forEach(function(x){if(x&&x.n===nm)r+=n(x.sec)||0})}return r}
+var CLIENT=/^(LeagueClient|Riot ?Client)/i,lobby=false,match=0;
+// League's client is a program of its own: only the match counts as playing, and its timer starts with it
+function live(){if(!G||G.on!==true||!G.g||performance.now()-seen>=15000){match=0;lobby=false;return null}
+var d=G;if(CLIENT.test(G.g.exe||'')){var b=(Array.isArray(G.background)?G.background:[]).filter(function(x){return x&&x.g&&LOL.test(clean(x.g.n||x.g.exe))&&!CLIENT.test(x.g.exe||'')})[0];
+if(!b){lobby=true;match=0;return null}d=Object.assign({},G,b.live||{},{g:b.g})}
+if(LOL.test(clean(d.g.n))){if(!match)match=lobby?Date.now():-1}else match=0;return d}
 function draw(){var d=new Date();$('clock').textContent=p(d.getHours())+':'+p(d.getMinutes());
-var on=!!(G&&G.on===true&&G.g&&performance.now()-seen<15000);$('play').hidden=!on;$('idle').hidden=on;
+var L=live(),on=!!L;$('play').hidden=!on;$('idle').hidden=on;
 if(!on){menu();return}
-$('all').hidden=true;sel=null;picked=false;wait=0;var g=G.g,s=(n(G.sec)||0)+(performance.now()-seen)/1000,st=n(g.start);setArt(g);
+$('all').hidden=true;sel=null;picked=false;wait=0;var g=L.g,s=(n(L.sec)||0)+(performance.now()-seen)/1000,st=n(g.start);if(match>0){st=match;s=(Date.now()-match)/1000}setArt(g);
 $('time').textContent=Math.floor(s/3600)+':'+p(Math.floor(s/60)%60)+':'+p(Math.floor(s)%60);
 if(st){var q=new Date(st);$('since').textContent='En jeu depuis '+p(q.getHours())+':'+p(q.getMinutes())}else $('since').textContent='En jeu';
 $('a').textContent=dur(Math.max(n(G.today)||0,s));var w=week(g.n);$('b').textContent=dur(w==null?null:Math.max(w,s));
 var tot=n(g.steamMin)!=null?g.steamMin*60+s:null;if(tot==null&&S&&S.total&&S.total.games)S.total.games.forEach(function(x){if(x&&x.n===g.n&&n(x.sec)!=null)tot=x.sec+s});$('c').textContent=dur(tot);
-$('fps').textContent=n(G.fps)==null?'\u2014':Math.round(G.fps)}
+$('fps').textContent=n(L.fps)==null?'\u2014':Math.round(L.fps)}
 function temp(v,u){return n(v)!=null?Math.round(v)+'\u00b0':n(u)!=null?Math.round(u)+' %':'\u2014'}
 phonebox.on('push',function(m){var i=m&&m.game,k=m&&m.gamestats;S=k&&k.data||null;var d=i&&i.data||null;if(d){var t=String(d.t)+'|'+i.at;if(t!==stamp){stamp=t;seen=performance.now()}}G=d;draw()});
 phonebox.on('state',function(s){var c=s&&s.pc||{},g=c.gpu||{};$('gpu').textContent=temp(g.temp,g.util);$('cpu').textContent=temp(c.cpuTemp,c.cpu)});
@@ -240,7 +246,13 @@ setInterval(draw,1000);draw();
     appearance = [pscustomobject]@{ gap = 0; padding = 0; pagePadding = 0 }; widgets = @($carte) }
   $autres = @($c.pages | Where-Object { $_.id -ne 'jeu' })
   $c.pages = @($autres[0]) + $jeu + @($autres | Select-Object -Skip 1)
-  $regle = [pscustomobject]@{ id = 'jeu-auto'; name = 'Page Jeu quand je joue'; enabled = $true; when = 'push'; match = 'playing'; then = 'goto'; page = 'jeu'; whileActive = $true; priority = 6; countdownSec = 2 }
+  # la partie de League of Legends et de TFT est un programme a part : le client seul n'ouvre pas la page
+  $quand = @(
+    [pscustomobject]@{ when = 'process-running'; match = 'League of Legends' },
+    [pscustomobject]@{ when = 'all'; conditions = @(
+      [pscustomobject]@{ when = 'push'; match = 'playing' },
+      [pscustomobject]@{ when = 'app-in-front'; match = 'LeagueClient|RiotClient|Riot Client'; not = $true }) })
+  $regle = [pscustomobject]@{ id = 'jeu-auto'; name = 'Page Jeu quand je joue'; enabled = $true; when = 'any'; conditions = $quand; then = 'goto'; page = 'jeu'; whileActive = $true; priority = 6; countdownSec = 2 }
   $c.rules = @($c.rules | Where-Object { $_ -and $_.id -ne 'jeu-auto' }) + $regle
   $w.Headers['Content-Type'] = 'application/json'
   [void]$w.UploadData("$u/api/settings", 'PUT', [Text.Encoding]::UTF8.GetBytes(($c | ConvertTo-Json -Depth 100 -Compress)))

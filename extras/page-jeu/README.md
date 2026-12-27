@@ -28,3 +28,4 @@ son nom exact dans le menu Démarrer : `$JeuxEnPlus = 'Minecraft Launcher'`.
   et de Teamfight Tactics pour y trouver leur illustration.
 - Teamfight Tactics ouvre le client de League of Legends, où il se joue. Windows voit le même programme pour les deux : la
   page affiche TFT pendant la partie si c'est TFT qui a été lancé depuis le téléphone, sinon League of Legends.
+- Le client de League of Legends n'ouvre pas la page : elle vient avec la partie (`League of Legends.exe`), et son chrono aussi.
