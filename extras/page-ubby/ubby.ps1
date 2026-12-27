@@ -1,4 +1,4 @@
-# Page Ubby pour PhoneBox (Windows) : agenda, ClickUp, Gmail et LinkedIn quand l'espace Ubby de Zen est ouvert.
+# Page Ubby pour PhoneBox (Windows) : planning et conversations ClickUp, Gmail et LinkedIn quand l'espace Ubby de Zen est ouvert.
 #   irm <adresse de ce fichier> | iex
 # Installe la page et la regle dans PhoneBox, et un petit programme de surveillance qui demarre avec la session
 # (tache planifiee "PhoneBox Ubby"). La cle ClickUp est chiffree par Windows pour ce compte et ne quitte ce PC que vers
@@ -115,7 +115,7 @@ function Raison($e) {
 function Court($t) { $t = ([regex]::Replace("$t", '<[^>]+>', ' ') -replace '\s+', ' ').Trim(); $t = [Net.WebUtility]::HtmlDecode($t); if ($t.Length -gt 90) { $t = $t.Substring(0, 90) }; return $t }
 $moi = $null
 function LireClickUp {
-  $r = @{ taches = @(); total = 0; messages = @(); etat = 'ok'; etatMessages = 'ok' }
+  $r = @{ taches = @(); total = 0; retard = 0; messages = @(); etat = 'ok'; etatMessages = 'ok' }
   $cle = Cle 'clickup'
   if (-not $cle) { $r.etat = 'cle'; $r.etatMessages = 'cle'; return $r }
   $h = @{ Authorization = $cle }
@@ -130,7 +130,12 @@ function LireClickUp {
     foreach ($e in $moi.equipes) { $t += @((Demande "$clickup/api/v2/team/$e/task?assignees[]=$($moi.id)&subtasks=true&include_closed=false&page=0" $h).tasks) }
     $t = @($t | Where-Object { $_ })
     $r.total = $t.Count
-    $r.taches = @($t | Sort-Object @{ e = { if ($_.due_date) { [long]$_.due_date } else { [long]::MaxValue } } } | Select-Object -First 6 | ForEach-Object {
+    # les retards les plus recents d'abord, puis la suite dans l'ordre : de vieux retards ne cachent pas la journee
+    $jour = [long]((Get-Date).Date.ToUniversalTime() - [DateTime]'1970-01-01').TotalMilliseconds
+    $tard = @($t | Where-Object { $_.due_date -and [long]$_.due_date -lt $jour } | Sort-Object { [long]$_.due_date } -Descending)
+    $r.retard = $tard.Count
+    $suite = @($t | Where-Object { -not $_.due_date -or [long]$_.due_date -ge $jour } | Sort-Object @{ e = { if ($_.due_date) { [long]$_.due_date } else { [long]::MaxValue } } })
+    $r.taches = @(@($tard | Select-Object -First 13) + @($suite | Select-Object -First 13) | ForEach-Object {
       @{ n = Court $_.name; d = $(if ($_.due_date) { [long]$_.due_date } else { $null }); c = "$($_.status.color)"; l = Court $_.list.name } })
   } catch { $r.etat = Raison $_; Note "ClickUp, taches : $($_.Exception.Message)"; if (-not $moi) { $r.etatMessages = $r.etat; return $r } }
   # les conversations passent par une API que ClickUp dit experimentale : une panne n'arrete pas les taches
@@ -138,13 +143,13 @@ function LireClickUp {
     $l = @()
     foreach ($e in $moi.equipes) {
       $canaux = @((Demande "$clickup/api/v3/workspaces/$e/chat/channels?limit=50&is_follower=true" $h).data) | Where-Object { $_ } |
-        Sort-Object @{ e = { "$($_.latest_comment_at)" }; Descending = $true } | Select-Object -First 5
+        Sort-Object @{ e = { "$($_.latest_comment_at)" }; Descending = $true } | Select-Object -First 8
       foreach ($c in $canaux) {
         $m = @((Demande "$clickup/api/v3/workspaces/$e/chat/channels/$($c.id)/messages?limit=5&content_format=text/plain" $h).data) | Where-Object { $_ -and "$($_.user_id)" -ne $moi.id } | Select-Object -First 1
         if ($m) { $l += @{ q = Court $moi.noms["$($m.user_id)"]; s = $(if ("$($c.type)" -eq 'CHANNEL') { Court $c.name } else { '' }); t = Court $m.content; d = [long]('0' + ("$($m.date)" -replace '\D')) } }
       }
     }
-    $r.messages = @($l | Sort-Object { $_.d } -Descending | Select-Object -First 4)
+    $r.messages = @($l | Sort-Object { $_.d } -Descending | Select-Object -First 8)
   } catch { $r.etatMessages = Raison $_; Note "ClickUp, conversations : $($_.Exception.Message)" }
   return $r
 }
@@ -180,13 +185,17 @@ while ($fin -ne 0) {
 *{box-sizing:border-box}
 body{font:14px "sans-serif-condensed","Roboto Condensed",Roboto,sans-serif;color:#eef2f4;display:flex;flex-direction:column;gap:6px}
 .k{background:rgba(8,10,12,.6);border:1px solid rgba(255,255,255,.07);border-radius:6px;padding:8px 10px;overflow:hidden;min-height:0;flex:1}
-.k.g{flex:1.35}
+.g{color:#3aa9a1;font-size:12.5px;font-weight:700;padding:6px 0 1px}
+.g:first-of-type{padding-top:0}
+.g.x{color:#ff9385}
+.g+.r{border:0}
 h2{margin:0 0 4px;font-size:13px;font-weight:700;color:#a3b0b8;display:flex;justify-content:space-between}
 h2 b{color:#fff}
 .r{display:flex;gap:8px;padding:4.5px 0;border-top:1px solid rgba(255,255,255,.09);align-items:baseline;white-space:nowrap}
 .r:first-of-type{border:0}
 .r p{margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:14.5px}
 .r small{color:#a3b0b8;font-size:12px;flex:none}
+.m p{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.25}
 .late small{color:#ff9385}
 .d{width:9px;height:9px;border-radius:3px;flex:none;background:#3aa9a1}
 .n{color:#a3b0b8;padding:6px 0}
@@ -207,10 +216,17 @@ var m={cle:'Cl\u00e9 \u00e0 ajouter sur le PC',refuse:'Cl\u00e9 refus\u00e9e',pa
 if(m||!rows.length)k.appendChild(e('div','n',m||none));else rows.forEach(function(r){k.appendChild(r)});return k}
 function row(b,t,s,late,dot){var r=e('div','r'+(late?' late':'')),p=e('p');if(dot){var d=e('span','d');if(/^#[0-9a-f]{3,6}$/i.test(dot))d.style.background=dot;r.appendChild(d)}
 if(b)p.appendChild(e('b','',b+' '));p.appendChild(document.createTextNode(t||''));r.appendChild(p);r.appendChild(e('small','',s));return r}
-function draw(){R.querySelectorAll('.k,#pills').forEach(function(n){n.remove()});if(!X){if(VUE==='travail')R.appendChild(card('Ubby','','ok',[],'En attente des donn\u00e9es','ubby-clickup'));return}
-if(VUE==='travail'){var c=X.clickup||{};
-R.appendChild(card('Mes t\u00e2ches ClickUp',c.total,c.etat,(c.taches||[]).map(function(t){var d=due(t.d);return row('',t.n,d[0],d[1],t.c||'#3aa9a1')}),'Aucune t\u00e2che ouverte','ubby-clickup','g'));
-R.appendChild(card('Conversations ClickUp','',c.etatMessages,(c.messages||[]).map(function(m){return row((m.q||'')+(m.s?' #'+m.s:''),m.t,ago(m.d))}),'Aucun message','ubby-clickup'))}
+// the tasks by day; 14 lines fit, so late ones never push today off the screen
+function plan(L,nb){var J=['Dimanche','Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi'],a=new Date(),G=[],o=[],left=14;a=new Date(a.getFullYear(),a.getMonth(),a.getDate());
+L.forEach(function(t){var d=t.d?new Date(t.d):null,k=d?Math.round((new Date(d.getFullYear(),d.getMonth(),d.getDate())-a)/864e5):null,
+n=k===null?'Sans date':k<0?'En retard':k===0?"Aujourd'hui":k===1?'Demain':k<7?J[d.getDay()]:'Plus tard',g=G.filter(function(x){return x.n===n})[0];if(!g)G.push(g={n:n,l:[]});g.l.push([t,d,k])});
+if(L.length&&!G.some(function(g){return g.n==="Aujourd'hui"})){var at=G.length&&G[0].n==='En retard'?1:0;G.splice(at,0,{n:"Aujourd'hui",l:[]})}
+G.forEach(function(g){if(left<2)return;var late=g.n==='En retard',max=late&&G.length>1?4:left-1,cut=g.l.slice(0,max);o.push(e('div','g'+(late?' x':''),g.n+((late?nb:g.l.length)>cut.length?' ('+(late?nb:g.l.length)+')':'')));left--;
+if(!g.l.length){o.push(e('div','n','Rien de pr\u00e9vu'));left--}
+cut.forEach(function(z){var h=z[1]&&(z[1].getHours()!==4||z[1].getMinutes())?('0'+z[1].getHours()).slice(-2)+':'+('0'+z[1].getMinutes()).slice(-2):'';o.push(row('',z[0].n,late?due(z[0].d)[0]:z[2]>=7?z[1].getDate()+'/'+(z[1].getMonth()+1):h,late,z[0].c||'#3aa9a1'));left--})});return o}
+function draw(){R.querySelectorAll('.k,#pills').forEach(function(n){n.remove()});if(!X){if(VUE!=='compteurs')R.appendChild(card('Ubby','','ok',[],'En attente des donn\u00e9es','ubby-clickup'));return}
+var c=X.clickup||{};if(VUE==='planning')R.appendChild(card('Planning ClickUp',c.total,c.etat,plan(c.taches||[],c.retard),'Aucune t\u00e2che ouverte','ubby-clickup'));
+else if(VUE==='messages')R.appendChild(card('Conversations ClickUp','',c.etatMessages,(c.messages||[]).map(function(m){var z=row((m.q||'')+(m.s?' #'+m.s:''),m.t,ago(m.d));z.className+=' m';return z}),'Aucun message','ubby-clickup'));
 else{var P=e('div');P.id='pills';[['LinkedIn',X.linkedin,'ubby-linkedin'],['WhatsApp',X.whatsapp,'ubby-whatsapp']].forEach(function(z){var d=e('div',z[1]>0?'o':'');d.appendChild(e('span','',z[0]));d.appendChild(e('b','',z[1]==null?'\u2014':z[1]));d.onclick=function(){phonebox.run(z[2])};P.appendChild(d)});R.appendChild(P)}}
 phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterval(draw,30000);draw();
 </script>
@@ -247,9 +263,8 @@ phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterv
   $page = [pscustomobject]@{ id = 'ubby'; title = 'Ubby'; icon = [string][char]0x2600; enabled = $true
     appearance = [pscustomobject]@{ fontScale = 85; gap = 6; padding = 8; pagePadding = 6 }
     widgets = @(
-      (Bloc 'suivant' 'nextup' 0 0 4 2 @{ title = 'Prochain rendez-vous' }),
-      (Bloc 'agenda' 'agenda' 0 2 4 4 @{ title = 'Agenda'; days = 3; location = $false }),
-      (Vue 'travail' 4 0 4 6 'travail'),
+      (Vue 'planning' 0 0 4 6 'planning'),
+      (Vue 'messages' 4 0 4 6 'messages'),
       (Vue 'compteurs' 8 0 4 1 'compteurs'),
       (Bloc 'mails' 'mail' 8 1 4 5 @{ latest = $true; latestCount = 8; folders = $false })) }
   $autres = @($c.pages | Where-Object { $_.id -ne 'ubby' })
