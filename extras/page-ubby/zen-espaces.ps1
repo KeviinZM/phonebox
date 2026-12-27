@@ -1,6 +1,6 @@
 # Lit les espaces (spaces) de Zen Browser et les sites ouverts dans l'un d'eux. Ne modifie rien et n'envoie rien.
 # N'affiche que les noms des espaces et les noms de domaine : ni adresses completes, ni titres d'onglets.
-#   irm <adresse de ce fichier> | iex          ($Espace = 'Ubi' par defaut)
+#   irm <adresse de ce fichier> | iex          ($Espace = 'Ubby' par defaut)
 & {
   param($voulu)
   $ErrorActionPreference = 'Stop'
@@ -41,9 +41,9 @@ public static class PbLz4 {
   function Fouille($x, $prof) {
     if ($prof -gt 7 -or $null -eq $x) { return }
     if ($x -is [Collections.IDictionary]) {
-      if ($x.Contains('uuid') -and $x.Contains('name') -and $x['uuid'] -and $x['name']) { $espaces["$($x['uuid'])"] = "$($x['name'])" }
-      foreach ($k in 'activeZenSpace', 'activeWorkspace', 'activeSpace') { if ($x.Contains($k) -and $x[$k] -is [string]) { $actifs[$k] = $x[$k] } }
-      if ($x.Contains('entries') -and @($x['entries']).Count) {
+      if ($x.ContainsKey('uuid') -and $x.ContainsKey('name') -and $x['uuid'] -and $x['name']) { $espaces["$($x['uuid'])"] = "$($x['name'])" }
+      foreach ($k in 'activeZenSpace', 'activeWorkspace', 'activeSpace') { if ($x.ContainsKey($k) -and $x[$k] -is [string]) { $actifs[$k] = $x[$k] } }
+      if ($x.ContainsKey('entries') -and @($x['entries']).Count) {
         $e = @($x['entries']); $i = [Math]::Min($e.Count, [Math]::Max(1, [int]$x['index'])) - 1
         [void]$onglets.Add(@{ espace = "$($x['zenWorkspace'])"; essentiel = [bool]$x['zenEssential']; url = "$($e[$i]['url'])" })
         return
@@ -72,4 +72,4 @@ public static class PbLz4 {
   & $sites @($onglets | Where-Object { $ids -contains $_.espace -and -not $_.essentiel }) | ForEach-Object { Write-Host "  $_" }
   $ess = & $sites @($onglets | Where-Object { $_.essentiel })
   if ($ess) { Write-Host 'Onglets essentiels :'; $ess | ForEach-Object { Write-Host "  $_" } }
-} $(if ($Espace) { $Espace } else { 'Ubi' })
+} $(if ($Espace) { $Espace } else { 'Ubby' })
