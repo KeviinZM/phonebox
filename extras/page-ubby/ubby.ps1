@@ -22,7 +22,7 @@ function Note($t) {
   Add-Content -LiteralPath $f -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $t"
 }
 Add-Type -TypeDefinition '
-using System; using System.Runtime.InteropServices;
+using System; using System.Collections.Generic; using System.IO; using System.Net.Security; using System.Net.Sockets; using System.Runtime.InteropServices; using System.Text; using System.Text.RegularExpressions;
 public static class PbUbby {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint p);
@@ -42,6 +42,71 @@ public static class PbUbby {
       for (m += 4; m > 0; m--) { d[o] = d[o - back]; o++; }
     }
     return d;
+  }
+  // --- courrier : une lecture IMAP seule (EXAMINE et BODY.PEEK ne marquent rien comme lu)
+  static readonly Encoding L1 = Encoding.GetEncoding("iso-8859-1");
+  static string Line(Stream s) {
+    StringBuilder b = new StringBuilder(); int c;
+    while ((c = s.ReadByte()) >= 0 && c != 10) { if (c != 13) b.Append((char)c); if (b.Length > 1000000) throw new Exception("ligne trop longue"); }
+    if (c < 0 && b.Length == 0) throw new IOException("connexion coupee");
+    return b.ToString();
+  }
+  static List<string[]> Ask(Stream s, string tag, string command) {
+    byte[] q = L1.GetBytes(tag + " " + command + "\r\n"); s.Write(q, 0, q.Length); s.Flush();
+    List<string[]> all = new List<string[]>();
+    while (true) {
+      string line = Line(s), body = "";
+      Match m;
+      while ((m = Regex.Match(line, "\\{(\\d+)\\}$")).Success) {
+        int n = int.Parse(m.Groups[1].Value), at = 0; if (n > 5000000) throw new Exception("reponse trop longue");
+        byte[] d = new byte[n]; while (at < n) { int k = s.Read(d, at, n - at); if (k <= 0) throw new IOException("connexion coupee"); at += k; }
+        body += L1.GetString(d); line = line.Substring(0, m.Index) + Line(s);
+      }
+      if (line.StartsWith(tag + " ")) { if (!line.StartsWith(tag + " OK")) throw new Exception(command.StartsWith("LOGIN") ? "refuse" : "IMAP : " + line); return all; }
+      all.Add(new string[] { line, body });
+    }
+  }
+  static string Words(string t) {
+    t = Regex.Replace(t, "\\?=\\s+=\\?", "?==?");
+    if (!t.Contains("=?")) { try { return new UTF8Encoding(false, true).GetString(L1.GetBytes(t)); } catch { return t; } }
+    return Regex.Replace(t, "=\\?([^?*]+)(?:\\*[^?]*)?\\?([bBqQ])\\?([^?]*)\\?=", delegate(Match m) {
+      try {
+        byte[] d;
+        if (m.Groups[2].Value.ToLowerInvariant() == "b") { string v = m.Groups[3].Value; d = Convert.FromBase64String(v.PadRight((v.Length + 3) / 4 * 4, (char)61)); }
+        else {
+          string v = m.Groups[3].Value.Replace("_", " "); MemoryStream o = new MemoryStream();
+          for (int i = 0; i < v.Length; i++) { if (v[i] == 61 && i + 2 < v.Length) { o.WriteByte(Convert.ToByte(v.Substring(i + 1, 2), 16)); i += 2; } else o.WriteByte((byte)v[i]); }
+          d = o.ToArray();
+        }
+        return Encoding.GetEncoding(m.Groups[1].Value).GetString(d);
+      } catch { return m.Value; }
+    });
+  }
+  static string Head(string h, string name) { Match m = Regex.Match(h, "^" + name + ":[ \\t]*(.*)$", RegexOptions.Multiline | RegexOptions.IgnoreCase); return m.Success ? Words(m.Groups[1].Value.Trim()) : ""; }
+  static string Quote(string t) { return "\"" + t.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\""; }
+  // la premiere ligne : le nombre de non lus ; puis, du plus recent au plus ancien : lu (0 ou 1), date, expediteur, objet
+  public static string[][] Mails(string host, int port, string user, string pass, int count) {
+    using (TcpClient c = new TcpClient()) {
+      if (!c.ConnectAsync(host, port).Wait(10000)) throw new IOException("delai depasse");
+      c.ReceiveTimeout = c.SendTimeout = 15000;
+      Stream s = c.GetStream();
+      if (host != "127.0.0.1") { SslStream t = new SslStream(s); t.AuthenticateAsClient(host, null, System.Security.Authentication.SslProtocols.Tls12, false); s = t; }
+      Line(s);
+      Ask(s, "a1", "LOGIN " + Quote(user) + " " + Quote(pass));
+      List<string[]> r = new List<string[]>(); string unread = "0"; int total = 0;
+      foreach (string[] x in Ask(s, "a2", "STATUS INBOX (UNSEEN)")) { Match m = Regex.Match(x[0], "UNSEEN (\\d+)"); if (m.Success) unread = m.Groups[1].Value; }
+      foreach (string[] x in Ask(s, "a3", "EXAMINE INBOX")) { Match m = Regex.Match(x[0], "^\\* (\\d+) EXISTS"); if (m.Success) total = int.Parse(m.Groups[1].Value); }
+      if (total > 0) foreach (string[] x in Ask(s, "a4", "FETCH " + Math.Max(1, total - count + 1) + ":" + total + " (FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")) {
+        Match d = Regex.Match(x[0], "INTERNALDATE \"([^\"]+)\""); if (!d.Success) continue;
+        string h = Regex.Replace(x[1].Replace("\r\n", "\n"), "\n[ \\t]+", " "), from = Head(h, "From");
+        Match n = Regex.Match(from, "^\\s*\"?(.*?)\"?\\s*<([^>]*)>");
+        if (n.Success) from = n.Groups[1].Value.Trim() != "" ? n.Groups[1].Value : n.Groups[2].Value;
+        DateTimeOffset at = DateTimeOffset.ParseExact(Regex.Replace(d.Groups[1].Value.Trim(), "(\\d\\d)$", ":$1"), new string[] { "d-MMM-yyyy HH:mm:ss zzz", "dd-MMM-yyyy HH:mm:ss zzz" }, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None);
+        r.Add(new string[] { x[0].Contains("\\Seen") ? "1" : "0", ((long)(at.UtcDateTime - new DateTime(1970, 1, 1)).TotalMilliseconds).ToString(), from, Head(h, "Subject") });
+      }
+      try { Ask(s, "a5", "LOGOUT"); } catch { }
+      r.Reverse(); r.Insert(0, new string[] { unread }); return r.ToArray();
+    }
   }
 }'
 function Octets($chemin) {
@@ -153,6 +218,21 @@ function LireClickUp {
   } catch { $r.etatMessages = Raison $_; Note "ClickUp, conversations : $($_.Exception.Message)" }
   return $r
 }
+# le compte que gmail.ps1 a enregistre dans PhoneBox ; le mot de passe est lu dans son fichier de reglages, sur ce PC
+function LireMails {
+  $r = @{ liste = @(); nonlus = 0; etat = 'ok' }
+  try {
+    $f = (Demande "$phonebox/api/info" @{}).configPath
+    $m = ([Text.Encoding]::UTF8.GetString((Octets $f)).TrimStart([char]0xFEFF) | ConvertFrom-Json).mail
+    $c = @($m.accounts | Where-Object { $_ -and $_.host -eq 'imap.gmail.com' -and $_.password } | Sort-Object { $_.name -ne 'Gmail Ubby' }) | Select-Object -First 1
+    if (-not $c) { $r.etat = 'compte'; return $r }
+    $h = if ($env:PB_TEST_IMAP) { '127.0.0.1' } else { 'imap.gmail.com' }; $p = if ($env:PB_TEST_IMAP) { [int]$env:PB_TEST_IMAP } else { 993 }
+    $l = [PbUbby]::Mails($h, $p, $c.username, $c.password, 25)
+    $r.nonlus = [int]$l[0][0]
+    $r.liste = @($l | Select-Object -Skip 1 | ForEach-Object { @{ v = $_[0] -eq '1'; d = [long]$_[1]; q = Court $_[2]; t = Court $_[3] } })
+  } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $r.etat = if ($e.Message -eq 'refuse') { 'refuse' } else { 'panne' }; Note "Gmail : $($e.Message)" }
+  return $r
+}
 function Pousse($cle, $valeur, $duree) {
   $w = New-Object Net.WebClient
   $w.Headers['Content-Type'] = 'application/json; charset=utf-8'
@@ -171,9 +251,9 @@ while ($fin -ne 0) {
     if (ZenDevant) { $devant = $maintenant }
     $on = (SurUbby) -and ($maintenant - $devant).TotalSeconds -lt $repos
     if ($on -ne $etat -or ($maintenant - $dit).TotalSeconds -ge 60) { Pousse 'ubby-actif' $on 180; if ($on -ne $etat) { Note "ecran : $on" }; $etat = $on; $dit = $maintenant }
-    # ClickUp n'est lu que pendant que l'ecran sert, une fois par minute
+    # ClickUp et Gmail ne sont lus que pendant que l'ecran sert, une fois par minute
     $b = "$($badges['linkedin'])/$($badges['whatsapp'])"
-    if ($on -and ($maintenant - $lu).TotalSeconds -ge 60) { $donnees = @{ clickup = LireClickUp }; $lu = $maintenant; $vuBadges = $null }
+    if ($on -and ($maintenant - $lu).TotalSeconds -ge 60) { $donnees = @{ clickup = LireClickUp; mails = LireMails }; $lu = $maintenant; $vuBadges = $null }
     if ($on -and $donnees -and $b -ne $vuBadges) { $donnees.linkedin = $badges['linkedin']; $donnees.whatsapp = $badges['whatsapp']; Pousse 'ubby' $donnees 86400; $vuBadges = $b }
   } catch { if ("$($_.Exception.Message)" -ne $derniere) { $derniere = "$($_.Exception.Message)"; Note "erreur : $derniere" } }
   if ($fin -gt 0) { $fin-- }
@@ -195,6 +275,10 @@ h2 b{color:#fff}
 .r:first-of-type{border:0}
 .r p{margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:14.5px}
 .r small{color:#a3b0b8;font-size:12px;flex:none}
+.s{overflow-y:auto;touch-action:pan-y;scrollbar-width:none}
+.s::-webkit-scrollbar{display:none}
+.s .r{padding:4px 0}
+.v p,.v b{color:#a3b0b8;font-weight:400}
 .m p{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.25}
 .late small{color:#ff9385}
 .d{width:9px;height:9px;border-radius:3px;flex:none;background:#3aa9a1}
@@ -212,7 +296,7 @@ function ago(t){if(!t)return '';var m=Math.max(0,Math.round((Date.now()-t)/6e4))
 function due(t){if(!t)return ['',false];var d=new Date(t),a=new Date(),k=Math.round((new Date(d.getFullYear(),d.getMonth(),d.getDate())-new Date(a.getFullYear(),a.getMonth(),a.getDate()))/864e5);
 return [k===0?"aujourd'hui":k===1?'demain':k===-1?'hier':k<0?'il y a '+-k+' j':k<7?['dim.','lun.','mar.','mer.','jeu.','ven.','sam.'][d.getDay()]:d.getDate()+'/'+(d.getMonth()+1),k<0]}
 function card(title,count,state,rows,none,run,cls){var k=e('div','k '+(cls||'')),h=e('h2');h.appendChild(e('span','',title));h.appendChild(e('b','',state==='ok'&&count?count:''));k.appendChild(h);k.onclick=function(){phonebox.run(run)};
-var m={cle:'Cl\u00e9 \u00e0 ajouter sur le PC',refuse:'Cl\u00e9 refus\u00e9e',panne:'Service injoignable'}[state];
+var m={cle:'Cl\u00e9 \u00e0 ajouter sur le PC',compte:'Compte \u00e0 brancher sur le PC',refuse:'Cl\u00e9 refus\u00e9e',panne:'Service injoignable'}[state];
 if(m||!rows.length)k.appendChild(e('div','n',m||none));else rows.forEach(function(r){k.appendChild(r)});return k}
 function row(b,t,s,late,dot){var r=e('div','r'+(late?' late':'')),p=e('p');if(dot){var d=e('span','d');if(/^#[0-9a-f]{3,6}$/i.test(dot))d.style.background=dot;r.appendChild(d)}
 if(b)p.appendChild(e('b','',b+' '));p.appendChild(document.createTextNode(t||''));r.appendChild(p);r.appendChild(e('small','',s));return r}
@@ -224,10 +308,14 @@ if(L.length&&!G.some(function(g){return g.n==="Aujourd'hui"})){var at=G.length&&
 G.forEach(function(g){if(left<2)return;var late=g.n==='En retard',max=late&&G.length>1?4:left-1,cut=g.l.slice(0,max);o.push(e('div','g'+(late?' x':''),g.n+((late?nb:g.l.length)>cut.length?' ('+(late?nb:g.l.length)+')':'')));left--;
 if(!g.l.length){o.push(e('div','n','Rien de pr\u00e9vu'));left--}
 cut.forEach(function(z){var h=z[1]&&(z[1].getHours()!==4||z[1].getMinutes())?('0'+z[1].getHours()).slice(-2)+':'+('0'+z[1].getMinutes()).slice(-2):'';o.push(row('',z[0].n,late?due(z[0].d)[0]:z[2]>=7?z[1].getDate()+'/'+(z[1].getMonth()+1):h,late,z[0].c||'#3aa9a1'));left--})});return o}
-function draw(){R.querySelectorAll('.k,#pills').forEach(function(n){n.remove()});if(!X){if(VUE!=='compteurs')R.appendChild(card('Ubby','','ok',[],'En attente des donn\u00e9es','ubby-clickup'));return}
+var at=0;
+function draw(){var keep=null,k0=R.querySelector('.k');if(k0)at=k0.scrollTop;R.querySelectorAll('.k,#pills').forEach(function(n){n.remove()});if(!X){if(VUE!=='compteurs')R.appendChild(card('Ubby','','ok',[],'En attente des donn\u00e9es','ubby-clickup'));return}
 var c=X.clickup||{};if(VUE==='planning')R.appendChild(card('Planning ClickUp',c.total,c.etat,plan(c.taches||[],c.retard),'Aucune t\u00e2che ouverte','ubby-clickup'));
 else if(VUE==='messages')R.appendChild(card('Conversations ClickUp','',c.etatMessages,(c.messages||[]).map(function(m){var z=row((m.q||'')+(m.s?' #'+m.s:''),m.t,ago(m.d));z.className+=' m';return z}),'Aucun message','ubby-clickup'));
-else{var P=e('div');P.id='pills';[['LinkedIn',X.linkedin,'ubby-linkedin'],['WhatsApp',X.whatsapp,'ubby-whatsapp']].forEach(function(z){var d=e('div',z[1]>0?'o':'');d.appendChild(e('span','',z[0]));d.appendChild(e('b','',z[1]==null?'\u2014':z[1]));d.onclick=function(){phonebox.run(z[2])};P.appendChild(d)});R.appendChild(P)}}
+else if(VUE==='mails'){var g=X.mails||{};
+var K=card('Gmail',g.nonlus?g.nonlus+' non lus':'',g.etat||'ok',(g.liste||[]).map(function(m){var a=new Date(m.d),z=row(m.q,m.t,a.toDateString()===new Date().toDateString()?('0'+a.getHours()).slice(-2)+':'+('0'+a.getMinutes()).slice(-2):a.getDate()+'/'+(a.getMonth()+1),false,m.v?null:'#3aa9a1');if(m.v)z.className+=' v';return z}),'Aucun mail','ubby-gmail','s');keep=K}
+else{var P=e('div');P.id='pills';[['LinkedIn',X.linkedin,'ubby-linkedin'],['WhatsApp',X.whatsapp,'ubby-whatsapp']].forEach(function(z){var d=e('div',z[1]>0?'o':'');d.appendChild(e('span','',z[0]));d.appendChild(e('b','',z[1]==null?'\u2014':z[1]));d.onclick=function(){phonebox.run(z[2])};P.appendChild(d)});R.appendChild(P)}
+if(keep){R.appendChild(keep);keep.scrollTop=at}}
 phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterval(draw,30000);draw();
 </script>
 '@
@@ -256,7 +344,7 @@ phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterv
     if (-not $g.options) { $g | Add-Member -NotePropertyName options -NotePropertyValue ([pscustomobject]@{}) -Force }
     if (-not @($g.options.ids | Where-Object { $_ }).Count) { $g.options | Add-Member -NotePropertyName ids -NotePropertyValue @($gardes | ForEach-Object { $_.id }) -Force }
   }
-  $sites = @(@('clickup', 'ClickUp', 'https://app.clickup.com'), @('linkedin', 'LinkedIn', 'https://www.linkedin.com/notifications/'), @('whatsapp', 'WhatsApp', 'https://web.whatsapp.com'))
+  $sites = @(@('clickup', 'ClickUp', 'https://app.clickup.com'), @('gmail', 'Gmail', 'https://mail.google.com'), @('linkedin', 'LinkedIn', 'https://www.linkedin.com/notifications/'), @('whatsapp', 'WhatsApp', 'https://web.whatsapp.com'))
   $c.shortcuts = $gardes + @($sites | ForEach-Object { [pscustomobject]@{ id = "ubby-$($_[0])"; label = $_[1]; icon = [string][char]0x25B6; color = '#3aa9a1'; cmd = $_[2] } })
   function Bloc($id, $type, $x, $y, $l, $h, $o) { [pscustomobject]@{ id = $id; type = $type; x = $x; y = $y; w = $l; h = $h; options = [pscustomobject]$o } }
   function Vue($id, $x, $y, $l, $h, $vue) { $b = Bloc $id 'html' $x $y $l $h @{ html = $html.Replace('__VUE__', $vue); transparent = $true; swipe = $true }; $b | Add-Member -NotePropertyName appearance -NotePropertyValue ([pscustomobject]@{ padding = 0; border = $false }); $b }
@@ -266,7 +354,7 @@ phonebox.on('push',function(m){X=m&&m.ubby&&m.ubby.data||null;draw()});setInterv
       (Vue 'planning' 0 0 4 6 'planning'),
       (Vue 'messages' 4 0 4 6 'messages'),
       (Vue 'compteurs' 8 0 4 1 'compteurs'),
-      (Bloc 'mails' 'mail' 8 1 4 5 @{ latest = $true; latestCount = 8; folders = $false })) }
+      (Vue 'mails' 8 1 4 5 'mails')) }
   $autres = @($c.pages | Where-Object { $_.id -ne 'ubby' })
   $i = [Math]::Min(2, $autres.Count)
   $c.pages = @($autres | Select-Object -First $i) + $page + @($autres | Select-Object -Skip $i)
